@@ -78,7 +78,9 @@ add_library(poker_core STATIC
     src/poker_core/hand_evaluator.cpp
     src/poker_core/hand_rank.cpp
     src/poker_core/player.cpp
+    src/poker_core/pot_manager.cpp
     src/poker_core/rng.cpp
+    src/poker_core/settlement.cpp
     src/poker_core/table_config.cpp)
 
 target_include_directories(poker_core

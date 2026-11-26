@@ -1,6 +1,6 @@
 # PokerGame
 
-多进程德州扑克项目的基础工程。当前已完成 Windows/Linux 可构建的 CMake 骨架、`poker_common` 基础层，以及 `poker_core` 的牌、牌堆、可复现随机数、5–7 张牌型评估器和完整下注状态机。底池结算、网络进程和 Agent 服务将在后续里程碑加入。
+多进程德州扑克项目的基础工程。当前已完成 Windows/Linux 可构建的 CMake 骨架、`poker_common` 基础层，以及 `poker_core` 的牌、牌堆、可复现随机数、5–7 张牌型评估器、完整下注状态机和主池/边池结算。网络进程和 Agent 服务将在后续里程碑加入。
 
 
 ## 当前范围
@@ -25,10 +25,13 @@
   - `game_state.h/.cpp`：街道、玩家下注状态、底池、按钮/盲注/行动座位。
   - `action_validator.h/.cpp`：跟注额、最小加注、候选生成、自定义金额校验。
   - `game_engine.h/.cpp`：按钮移动、盲注、发牌、下注轮、街道推进、全押 Runout、摊牌标记。
+  - `pot_manager.h/.cpp`：按 `committed_hand` 分层构建主池/边池、弃牌死钱、未跟注退回。
+  - `settlement.h/.cpp`：逐池比较牌型、平分底池、奇数筹码按按钮顺时针分配、产出 payout。
+  - `game_engine` 结算接入：写回 `stack`、清零 `committed_hand`、通过 `LastResult()` 暴露底池与发奖结果。
 - 规则约定见 [docs/rules.md](docs/rules.md)。
 - GoogleTest + CTest：`poker_common_tests`、`poker_core_tests`。
 
-当前测试数：46（common 12 + core 34）。
+当前测试数：70（common 12 + core 58）。
 
 ## Windows 构建
 
@@ -68,11 +71,11 @@ ctest --preset linux-debug --output-on-failure
 
 ```text
 src/common/      共享基础层
-src/poker_core/  牌、牌堆、RNG、牌型评估、下注状态机
+src/poker_core/  牌、牌堆、RNG、牌型评估、下注状态机、底池与结算
 tests/common/    poker_common 单元测试
 tests/core/      poker_core 单元测试
 docs/            规则与设计补充
 scripts/         开发环境脚本
 ```
 
-下一步：实现 `PotManager` / `Settlement`，包括边池分层、未跟注退回、赢家判定和奇数筹码分配。
+下一步：搭建 `conn_svr` / `poker_svr` / `agent_svr` / `client_svr` 进程骨架与 JSON 线协议，由 `TableService` 驱动多手会话。

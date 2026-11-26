@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "poker_core/hand_evaluator.h"
+
 namespace poker::core {
 namespace {
 
@@ -266,6 +268,7 @@ common::Status GameEngine::StartHand() {
     ResetPlayersForNewHand();
     MoveButtonForNextHand(first_hand);
     PostBlinds();
+    last_result_ = HandResult{};
 
     const common::Status dealt = DealHoleCards();
     if (!dealt.ok()) {
@@ -418,11 +421,21 @@ common::Status GameEngine::ResolveShowdown() {
         return common::MakeError("invalid_state",
                                  "cannot enter showdown without players");
     }
+    if (state_.board.size() != 5) {
+        return common::MakeError("invalid_state",
+                                 "showdown requires a complete board");
+    }
+
+    const common::Status settled = SettleHand(true);
+    if (!settled.ok()) {
+        return settled;
+    }
 
     state_.street = Street::Showdown;
     state_.hand_finished = true;
     state_.uncontested = false;
     state_.acting_seat = -1;
+    state_.current_bet = 0;
     for (Player& player : state_.players) {
         player.needs_action = false;
         if (player.is_active && !player.folded) {
@@ -439,14 +452,108 @@ common::Status GameEngine::ResolveUncontested() {
                                  "uncontested hand needs exactly one player");
     }
 
+    const common::Status settled = SettleHand(false);
+    if (!settled.ok()) {
+        return settled;
+    }
+
     state_.street = Street::Finished;
     state_.hand_finished = true;
     state_.uncontested = true;
     state_.acting_seat = -1;
+    state_.current_bet = 0;
     for (Player& player : state_.players) {
         player.needs_action = false;
     }
     ++state_.state_version;
+    return common::Status::Ok();
+}
+
+common::Status GameEngine::SettleHand(bool showdown) {
+    std::vector<Contribution> contributions;
+    contributions.reserve(state_.players.size());
+    std::int64_t committed = 0;
+    for (const Player& player : state_.players) {
+        if (player.committed_hand <= 0) {
+            continue;
+        }
+        contributions.push_back(Contribution{player.id, player.seat,
+                                             player.committed_hand,
+                                             player.folded});
+        committed += player.committed_hand;
+    }
+
+    const PotLayout layout = BuildPotLayout(contributions);
+    if (layout.total_committed != committed ||
+        layout.total_pot + layout.total_refunded != committed) {
+        return common::MakeError("settlement_mismatch",
+                                 "pot layers do not cover all commitments");
+    }
+
+    std::vector<PlayerHandResult> hands;
+    hands.reserve(state_.players.size());
+    for (const Player& player : state_.players) {
+        if (!player.is_active || player.folded) {
+            continue;
+        }
+
+        PlayerHandResult hand;
+        hand.player_id = player.id;
+        hand.seat = player.seat;
+        if (showdown) {
+            std::vector<Card> cards = player.hole_cards;
+            cards.insert(cards.end(), state_.board.begin(),
+                         state_.board.end());
+            const common::Result<HandRank> rank = EvaluateHand(cards);
+            if (!rank.ok()) {
+                return common::Status(rank.error());
+            }
+            hand.rank = rank.value();
+            hand.has_rank = true;
+        }
+        hands.push_back(std::move(hand));
+    }
+
+    const common::Result<SettlementResult> settled =
+        SettlePots(layout, hands, state_.dealer_seat, config_.seat_count);
+    if (!settled.ok()) {
+        return common::Status(settled.error());
+    }
+
+    std::int64_t chips_before = 0;
+    for (const Player& player : state_.players) {
+        chips_before += player.stack + player.committed_hand;
+    }
+
+    for (const PlayerPayout& payout : settled.value().payouts) {
+        if (payout.total <= 0) {
+            continue;
+        }
+        Player* player = state_.FindPlayerById(payout.player_id);
+        if (player == nullptr) {
+            return common::MakeError(
+                "invalid_state", "settlement references an unknown player");
+        }
+        player->stack += payout.total;
+    }
+    for (Player& player : state_.players) {
+        player.committed_hand = 0;
+        player.committed_round = 0;
+    }
+
+    std::int64_t chips_after = 0;
+    for (const Player& player : state_.players) {
+        chips_after += player.stack;
+    }
+    if (chips_before != chips_after) {
+        return common::MakeError("settlement_mismatch",
+                                 "chip total changed during settlement");
+    }
+
+    last_result_.showdown = showdown;
+    last_result_.layout = layout;
+    last_result_.settlement = settled.value();
+    last_result_.hands = std::move(hands);
     return common::Status::Ok();
 }
 
@@ -654,6 +761,22 @@ common::Result<ApplyResult> GameEngine::ApplyAction(
         result.events.push_back(
             GameEvent{result.showdown ? "showdown" : "hand_finished", -1,
                       state_.street, 0, 0, StreetName(state_.street)});
+
+        for (const PotAward& award : last_result_.settlement.awards) {
+            for (std::size_t i = 0; i < award.winner_ids.size(); ++i) {
+                const Player* winner =
+                    state_.FindPlayerById(award.winner_ids[i]);
+                result.events.push_back(
+                    GameEvent{"pot_award", winner != nullptr ? winner->seat : -1,
+                              state_.street, award.winner_amounts[i], 0,
+                              "pot " + std::to_string(award.pot_index)});
+            }
+        }
+        for (const PotRefund& refund : last_result_.layout.refunds) {
+            result.events.push_back(GameEvent{"refund", refund.seat,
+                                              state_.street, refund.amount, 0,
+                                              "uncalled bet"});
+        }
     }
 
     return result;

@@ -9,7 +9,9 @@
 #include "poker_core/action_validator.h"
 #include "poker_core/deck.h"
 #include "poker_core/game_state.h"
+#include "poker_core/pot_manager.h"
 #include "poker_core/rng.h"
+#include "poker_core/settlement.h"
 #include "poker_core/table_config.h"
 
 namespace poker::core {
@@ -29,6 +31,15 @@ struct ApplyResult {
     bool showdown = false;
     bool uncontested = false;
     std::vector<GameEvent> events;
+};
+
+// Snapshot of the most recently settled hand. Stacks are already updated and
+// per-hand commitments have been cleared when this is populated.
+struct HandResult {
+    bool showdown = false;
+    PotLayout layout;
+    SettlementResult settlement;
+    std::vector<PlayerHandResult> hands;
 };
 
 class GameEngine {
@@ -55,6 +66,9 @@ public:
 
     [[nodiscard]] const GameState& State() const noexcept { return state_; }
     [[nodiscard]] const TableConfig& Config() const noexcept { return config_; }
+    [[nodiscard]] const HandResult& LastResult() const noexcept {
+        return last_result_;
+    }
     [[nodiscard]] bool IsHandFinished() const noexcept {
         return state_.hand_finished;
     }
@@ -85,6 +99,7 @@ private:
     common::Status RunoutAndShowdown();
     common::Status ResolveShowdown();
     common::Status ResolveUncontested();
+    common::Status SettleHand(bool showdown);
     common::Status AdvanceToNextActor(int from_seat);
     void RefreshPlayersAfterRaise(int raiser_seat, bool full_raise);
 
@@ -92,6 +107,7 @@ private:
     GameState state_;
     Deck deck_;
     Rng session_rng_;
+    HandResult last_result_;
 };
 
 } // namespace poker::core

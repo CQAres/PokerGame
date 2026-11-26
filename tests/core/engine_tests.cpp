@@ -97,6 +97,14 @@ protected:
         EXPECT_LE(state.board.size(), 5u);
         EXPECT_LE(state.burn_cards.size(), 3u);
     }
+
+    static std::int64_t StackTotal(const GameState& state) {
+        std::int64_t total = 0;
+        for (const auto& player : state.players) {
+            total += player.stack;
+        }
+        return total;
+    }
 };
 
 TEST_F(EngineTest, HeadsUpBlindsDealAndFullHand) {
@@ -168,8 +176,30 @@ TEST_F(EngineTest, HeadsUpBlindsDealAndFullHand) {
     EXPECT_FALSE(state.uncontested);
     EXPECT_TRUE(state.players[0].cards_visible);
     EXPECT_TRUE(state.players[1].cards_visible);
-    EXPECT_EQ(state.TotalPot(), 20);
     EXPECT_EQ(engine.CountNonFolded(), 2);
+
+    const auto& last = engine.LastResult();
+    EXPECT_TRUE(last.showdown);
+    EXPECT_EQ(state.TotalPot(), 0);
+    EXPECT_EQ(last.layout.total_pot, 20);
+    EXPECT_TRUE(last.layout.refunds.empty());
+    EXPECT_EQ(last.settlement.total_pot, 20);
+    EXPECT_EQ(last.settlement.total_awarded, 20);
+    EXPECT_EQ(last.settlement.total_refunded, 0);
+    std::int64_t paid_out = 0;
+    for (const auto& payout : last.settlement.payouts) {
+        paid_out += payout.total;
+    }
+    EXPECT_EQ(paid_out, 20);
+    for (const auto& player : state.players) {
+        EXPECT_EQ(player.committed_hand, 0);
+        EXPECT_EQ(player.committed_round, 0);
+    }
+    EXPECT_EQ(last.hands.size(), 2u);
+    for (const auto& hand : last.hands) {
+        EXPECT_TRUE(hand.has_rank);
+    }
+    EXPECT_EQ(StackTotal(state), 2000);
 }
 
 TEST_F(EngineTest, ThreeHandedActionOrderAndButtonRotation) {
@@ -198,6 +228,14 @@ TEST_F(EngineTest, ThreeHandedActionOrderAndButtonRotation) {
     EXPECT_EQ(engine.CountNonFolded(), 1);
     EXPECT_FALSE(state.players[0].cards_visible);
     EXPECT_FALSE(state.players[1].cards_visible);
+
+    const auto& last = engine.LastResult();
+    EXPECT_FALSE(last.showdown);
+    EXPECT_EQ(last.layout.total_pot, 10);
+    ASSERT_EQ(last.layout.refunds.size(), 1u);
+    EXPECT_EQ(last.layout.refunds[0].seat, 2);
+    EXPECT_EQ(last.layout.refunds[0].amount, 5);
+    EXPECT_EQ(StackTotal(state), 3000);
 
     Start(engine);
     EXPECT_EQ(state.dealer_seat, 1);
@@ -415,8 +453,14 @@ TEST_F(EngineTest, ShortBigBlindAndAllInRunout) {
     EXPECT_EQ(state.burn_cards.size(), 3u);
     EXPECT_TRUE(state.players[0].cards_visible);
     EXPECT_TRUE(state.players[1].cards_visible);
-    EXPECT_EQ(state.TotalPot(), 14);
     EXPECT_EQ(state.current_bet, 0);
+
+    const auto& last = engine.LastResult();
+    EXPECT_EQ(last.layout.total_pot, 8);
+    ASSERT_EQ(last.layout.refunds.size(), 1u);
+    EXPECT_EQ(last.layout.refunds[0].seat, 0);
+    EXPECT_EQ(last.layout.refunds[0].amount, 6);
+    EXPECT_EQ(StackTotal(state), 1004);
 }
 
 TEST_F(EngineTest, ShortCallGoesAllInForLess) {
@@ -439,13 +483,20 @@ TEST_F(EngineTest, ShortCallGoesAllInForLess) {
     EXPECT_FALSE(legal.value().can_raise);
 
     Act(engine, 0, ActionKind::Call);
-    EXPECT_EQ(state.players[0].committed_hand, 8);
-    EXPECT_EQ(state.players[0].stack, 0);
+    EXPECT_EQ(state.players[0].committed_hand, 0);
+    EXPECT_EQ(state.players[1].committed_hand, 0);
     EXPECT_TRUE(state.players[0].all_in);
     EXPECT_TRUE(state.hand_finished);
     EXPECT_EQ(state.street, Street::Showdown);
     EXPECT_EQ(state.board.size(), 5u);
-    EXPECT_EQ(state.TotalPot(), 18);
+
+    const auto& last = engine.LastResult();
+    EXPECT_EQ(last.layout.total_committed, 18);
+    EXPECT_EQ(last.layout.total_pot, 16);
+    ASSERT_EQ(last.layout.refunds.size(), 1u);
+    EXPECT_EQ(last.layout.refunds[0].seat, 1);
+    EXPECT_EQ(last.layout.refunds[0].amount, 2);
+    EXPECT_EQ(StackTotal(state), 1008);
 }
 
 TEST_F(EngineTest, LegalCandidatesAreUniqueAndSorted) {
@@ -643,6 +694,8 @@ TEST_F(EngineTest, DeterministicRandomPlayMaintainsInvariants) {
 
         EXPECT_TRUE(state.street == Street::Showdown ||
                     state.street == Street::Finished);
+        EXPECT_EQ(StackTotal(state), hand_start_chips);
+        EXPECT_GT(engine.LastResult().layout.total_committed, 0);
         std::set<std::string> seen;
         for (const auto& player : state.players) {
             for (const auto& card : player.hole_cards) {
@@ -671,12 +724,19 @@ TEST_F(EngineTest, ShortSmallBlindAllInEndsBettingImmediately) {
     EXPECT_EQ(state.small_blind_seat, 0);
     EXPECT_EQ(state.big_blind_seat, 1);
     EXPECT_TRUE(state.players[0].all_in);
-    EXPECT_EQ(state.players[0].committed_hand, 3);
-    EXPECT_EQ(state.players[1].committed_hand, 10);
+    EXPECT_EQ(state.players[0].committed_hand, 0);
+    EXPECT_EQ(state.players[1].committed_hand, 0);
     EXPECT_TRUE(state.hand_finished);
     EXPECT_EQ(state.street, Street::Showdown);
     EXPECT_EQ(state.board.size(), 5u);
-    EXPECT_EQ(state.TotalPot(), 13);
+
+    const auto& last = engine.LastResult();
+    EXPECT_EQ(last.layout.total_committed, 13);
+    EXPECT_EQ(last.layout.total_pot, 6);
+    ASSERT_EQ(last.layout.refunds.size(), 1u);
+    EXPECT_EQ(last.layout.refunds[0].seat, 1);
+    EXPECT_EQ(last.layout.refunds[0].amount, 7);
+    EXPECT_EQ(StackTotal(state), 1003);
 }
 
 TEST_F(EngineTest, BothBlindsAllInTriggerImmediateRunout) {
@@ -688,8 +748,8 @@ TEST_F(EngineTest, BothBlindsAllInTriggerImmediateRunout) {
     const GameState& state = engine.State();
     EXPECT_TRUE(state.players[0].all_in);
     EXPECT_TRUE(state.players[1].all_in);
-    EXPECT_EQ(state.players[0].committed_hand, 5);
-    EXPECT_EQ(state.players[1].committed_hand, 5);
+    EXPECT_EQ(state.players[0].committed_hand, 0);
+    EXPECT_EQ(state.players[1].committed_hand, 0);
     EXPECT_TRUE(state.hand_finished);
     EXPECT_EQ(state.street, Street::Showdown);
     EXPECT_EQ(state.board.size(), 5u);
@@ -697,7 +757,12 @@ TEST_F(EngineTest, BothBlindsAllInTriggerImmediateRunout) {
     EXPECT_TRUE(state.players[0].cards_visible);
     EXPECT_TRUE(state.players[1].cards_visible);
     EXPECT_EQ(engine.CountActionable(), 0);
-    EXPECT_EQ(state.TotalPot(), 10);
+
+    const auto& last = engine.LastResult();
+    EXPECT_EQ(last.layout.total_committed, 10);
+    EXPECT_EQ(last.layout.total_pot, 10);
+    EXPECT_TRUE(last.layout.refunds.empty());
+    EXPECT_EQ(StackTotal(state), 10);
 }
 
 TEST_F(EngineTest, ActionValidationErrors) {

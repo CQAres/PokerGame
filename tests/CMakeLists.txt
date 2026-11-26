@@ -11,7 +11,8 @@ add_test(NAME poker_common_tests COMMAND poker_common_tests)
 
 add_executable(poker_core_tests
     core/core_tests.cpp
-    core/engine_tests.cpp)
+    core/engine_tests.cpp
+    core/settlement_tests.cpp)
 
 target_link_libraries(poker_core_tests
     PRIVATE
