@@ -35,7 +35,7 @@ std::string AmountLabel(const char* verb, std::int64_t target) {
 } // namespace
 
 std::int64_t ToCall(const GameState& state, const Player& player) noexcept {
-    return std::max<std::int64_t>(0, state.current_bet - player.committed_round);
+    return std::max<std::int64_t>(0, state.CallTarget(player) - player.committed_round);
 }
 
 std::int64_t MaxTarget(const Player& player) noexcept {
@@ -112,8 +112,8 @@ LegalActions BuildLegalActions(const GameState& state, const Player& player) {
         targets.insert(legal.min_raise_to);
 
         const std::int64_t pot_after_call = state.TotalPot() + legal.to_call;
-        const std::int64_t numerators[] = {1, 3, 2, 4};
-        const std::int64_t denominators[] = {2, 4, 2, 1};
+        const std::int64_t numerators[] = {1, 3, 1, 2};
+        const std::int64_t denominators[] = {2, 4, 1, 1};
         for (std::size_t i = 0; i < 4; ++i) {
             const std::int64_t raise_by =
                 pot_after_call * numerators[i] / denominators[i];
@@ -140,14 +140,10 @@ LegalActions BuildLegalActions(const GameState& state, const Player& player) {
         }
     }
 
-    if (player.stack > 0) {
-        const std::int64_t all_in_target = legal.max_raise_to;
-        const bool is_raise = all_in_target > state.current_bet;
-        if (!is_raise || legal.can_raise) {
-            AddCandidate(
-                legal, ActionKind::AllIn, player.stack, all_in_target, true,
-                std::string("All-in ") + std::to_string(all_in_target));
-        }
+    // A call that exhausts the stack already has a candidate.
+    if (legal.can_raise) {
+        AddCandidate(legal, ActionKind::AllIn, player.stack, legal.max_raise_to,
+                     true, std::string("All-in ") + std::to_string(legal.max_raise_to));
     }
 
     return legal;
@@ -260,7 +256,7 @@ common::Status ActionValidator::Validate(const GameState& state,
             return common::MakeError("no_chips", "player has no chips left");
         }
         const std::int64_t target = max_target;
-        if (target > state.current_bet && !legal.can_raise) {
+        if (target > state.CallTarget(player) && !legal.can_raise) {
             return common::MakeError(
                 "no_raise_right",
                 "all-in would raise but the player has no raise right");

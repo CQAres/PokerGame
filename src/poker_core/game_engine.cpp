@@ -12,6 +12,13 @@
 namespace poker::core {
 namespace {
 
+bool FitsTable(const GameState& state, std::int64_t amount) {
+    if (amount < 0 || amount > kMaxTableChips) return false;
+    auto remaining = kMaxTableChips - amount;
+    for (const auto& player : state.players) remaining -= player.stack;
+    return remaining >= 0;
+}
+
 Street NextStreet(Street street) noexcept {
     switch (street) {
     case Street::Preflop:
@@ -90,9 +97,9 @@ common::Status GameEngine::SeatPlayer(int seat,
     if (stack == -1) {
         stack = config_.starting_stack;
     }
-    if (stack < 0) {
+    if (!FitsTable(state_, stack)) {
         return common::MakeError("invalid_stack",
-                                 "stack must not be negative");
+                                 "stack outside table limits");
     }
 
     player = Player{};
@@ -101,6 +108,7 @@ common::Status GameEngine::SeatPlayer(int seat,
     player.name = std::move(name);
     player.type = type;
     player.stack = stack;
+    ++state_.state_version;
     return common::Status::Ok();
 }
 
@@ -117,6 +125,7 @@ common::Status GameEngine::RemovePlayer(std::uint64_t player_id) {
     const int seat = player->seat;
     *player = Player{};
     player->seat = seat;
+    ++state_.state_version;
     return common::Status::Ok();
 }
 
@@ -130,7 +139,10 @@ common::Status GameEngine::SetSittingOut(std::uint64_t player_id,
     if (player == nullptr) {
         return common::MakeError("player_not_found", "player is not seated");
     }
-    player->sitting_out = sitting_out;
+    if (player->sitting_out != sitting_out) {
+        player->sitting_out = sitting_out;
+        ++state_.state_version;
+    }
     return common::Status::Ok();
 }
 
@@ -239,7 +251,19 @@ common::Status GameEngine::DealHoleCards() {
     return common::Status::Ok();
 }
 
-common::Status GameEngine::StartHand() {
+common::Status GameEngine::Rebuy(std::uint64_t player_id) {
+    if (auto status = EnsureBetweenHands(); !status) return status;
+    Player* player = state_.FindPlayerById(player_id);
+    if (!player || !player->IsSeated() || player->stack != 0 ||
+        !FitsTable(state_, config_.starting_stack)) {
+        return common::MakeError("invalid_rebuy", "cannot restore this stack");
+    }
+    player->stack = config_.starting_stack;
+    ++state_.state_version;
+    return common::Status::Ok();
+}
+
+common::Status GameEngine::StartHand(std::optional<std::uint64_t> hand_seed) {
     if (!state_.hand_finished) {
         return common::MakeError("hand_in_progress",
                                  "the current hand has not finished");
@@ -253,7 +277,7 @@ common::Status GameEngine::StartHand() {
 
     const bool first_hand = state_.hand_id == 0;
     ++state_.hand_id;
-    state_.hand_seed = session_rng_.Next();
+    state_.hand_seed = hand_seed ? *hand_seed : session_rng_.Next();
     state_.action_seq = 0;
     state_.board.clear();
     state_.burn_cards.clear();
@@ -563,7 +587,7 @@ void GameEngine::RefreshPlayersAfterRaise(int raiser_seat, bool full_raise) {
             continue;
         }
         player.needs_action = true;
-        if (full_raise) {
+        if (full_raise || state_.current_bet >= player.reopen_at) {
             player.acted_since_full_raise = false;
         }
     }
@@ -690,31 +714,23 @@ common::Result<ApplyResult> GameEngine::ApplyAction(
         const std::int64_t raise_size = state_.last_full_raise_size > 0
                                             ? state_.last_full_raise_size
                                             : state_.big_blind;
+        const std::int64_t increment = new_bet - old_bet;
         const bool completion = old_bet > 0 &&
                                 old_bet < state_.big_blind &&
                                 state_.last_full_raise_to == 0 &&
                                 new_bet >= state_.big_blind;
-        const bool full_raise =
-            completion ||
-            new_bet >= state_.last_full_raise_to + raise_size;
-
+        const bool single_full_raise = increment >= raise_size;
+        // Cumulative short raises reopen individual players without
+        // changing the size of the last actual full raise.
+        const bool full_raise = completion || single_full_raise;
         if (full_raise) {
-            std::int64_t new_raise_size = new_bet - old_bet;
-            if (completion) {
-                new_raise_size = state_.big_blind;
-            } else if (old_bet != state_.last_full_raise_to) {
-                // Several short all-ins accumulated into a full raise.
-                new_raise_size = new_bet - state_.last_full_raise_to;
-            }
-            state_.last_full_raise_size = new_raise_size;
+            state_.last_full_raise_size = completion ? state_.big_blind : increment;
             state_.last_full_raise_to = new_bet;
-            RefreshPlayersAfterRaise(actor_seat, true);
-        } else {
-            // A short all-in requires a call but does not reopen raising.
-            RefreshPlayersAfterRaise(actor_seat, false);
         }
+        RefreshPlayersAfterRaise(actor_seat, full_raise);
     }
 
+    player->reopen_at = state_.current_bet + state_.last_full_raise_size;
     player->needs_action = false;
     player->acted_since_full_raise = true;
 

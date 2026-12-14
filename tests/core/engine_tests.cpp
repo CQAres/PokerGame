@@ -362,7 +362,7 @@ TEST_F(EngineTest, CumulativeShortAllInsReopenRaising) {
     Act(engine, 3, ActionKind::AllIn); // cumulative raise: 130 -> 200
 
     EXPECT_EQ(state.current_bet, 200);
-    EXPECT_EQ(state.last_full_raise_to, 200);
+    EXPECT_EQ(state.last_full_raise_to, 100);
     EXPECT_EQ(state.last_full_raise_size, 100);
 
     Act(engine, 0, ActionKind::Call);
@@ -381,6 +381,45 @@ TEST_F(EngineTest, CumulativeShortAllInsReopenRaising) {
     EXPECT_EQ(state.acting_seat, 0);
     EXPECT_TRUE(state.players[0].needs_action);
     ExpectRoundInvariants(state);
+}
+
+TEST_F(EngineTest, FullRaiseAfterShortAllInUsesRaiseIncrement) {
+    GameEngine engine(MakeConfig());
+    Seat(engine, 0, 1000);
+    Seat(engine, 1, 1000);
+    Seat(engine, 2, 140); // big blind leaves 130 after preflop
+    Start(engine);
+
+    // Three-handed preflop order: button 0, SB 1, BB 2.
+    Act(engine, 0, ActionKind::Call);
+    Act(engine, 1, ActionKind::Call);
+    Act(engine, 2, ActionKind::Check);
+
+    const GameState& state = engine.State();
+    ASSERT_EQ(state.street, Street::Flop);
+    EXPECT_EQ(state.acting_seat, 1);
+
+    Act(engine, 1, ActionKind::BetTo, 100);
+    Act(engine, 2, ActionKind::AllIn); // short raise: 100 -> 130
+
+    ASSERT_EQ(state.current_bet, 130);
+    EXPECT_EQ(state.last_full_raise_to, 100);
+    EXPECT_EQ(state.last_full_raise_size, 100);
+
+    // A full raise after the short all-in is measured by its own increment,
+    // not by the distance from the previous full raise.
+    Act(engine, 0, ActionKind::RaiseTo, 230);
+    EXPECT_EQ(state.current_bet, 230);
+    EXPECT_EQ(state.last_full_raise_to, 230);
+    EXPECT_EQ(state.last_full_raise_size, 100);
+    EXPECT_FALSE(state.players[1].acted_since_full_raise);
+    EXPECT_TRUE(state.players[1].needs_action);
+
+    auto legal = Legal(engine, 1);
+    ASSERT_TRUE(legal.ok()) << legal.error().message;
+    EXPECT_EQ(legal.value().to_call, 130);
+    EXPECT_TRUE(legal.value().can_raise);
+    EXPECT_EQ(legal.value().min_raise_to, 330);
 }
 
 TEST_F(EngineTest, CompletionOfShortFirstBetCountsAsFullBet) {
@@ -431,21 +470,6 @@ TEST_F(EngineTest, ShortBigBlindAndAllInRunout) {
     EXPECT_EQ(state.dealer_seat, 0);
     EXPECT_EQ(state.small_blind_seat, 0);
     EXPECT_EQ(state.big_blind_seat, 1);
-    EXPECT_EQ(state.current_bet, 10);
-    EXPECT_EQ(state.players[1].committed_hand, 4);
-    EXPECT_TRUE(state.players[1].all_in);
-    EXPECT_EQ(state.acting_seat, 0);
-
-    auto legal = Legal(engine, 0);
-    ASSERT_TRUE(legal.ok()) << legal.error().message;
-    EXPECT_EQ(legal.value().to_call, 5);
-    EXPECT_FALSE(legal.value().can_raise);
-    EXPECT_TRUE(legal.value().can_call);
-    EXPECT_FALSE(HasKind(legal.value(), ActionKind::RaiseTo));
-    EXPECT_FALSE(HasKind(legal.value(), ActionKind::AllIn));
-
-    Act(engine, 0, ActionKind::Call);
-
     EXPECT_TRUE(state.hand_finished);
     EXPECT_EQ(state.street, Street::Showdown);
     EXPECT_FALSE(state.uncontested);
@@ -459,8 +483,71 @@ TEST_F(EngineTest, ShortBigBlindAndAllInRunout) {
     EXPECT_EQ(last.layout.total_pot, 8);
     ASSERT_EQ(last.layout.refunds.size(), 1u);
     EXPECT_EQ(last.layout.refunds[0].seat, 0);
-    EXPECT_EQ(last.layout.refunds[0].amount, 6);
+    EXPECT_EQ(last.layout.refunds[0].amount, 1);
     EXPECT_EQ(StackTotal(state), 1004);
+}
+
+TEST_F(EngineTest, LoneCallerOnlyMatchesActualBlind) {
+    GameEngine engine(MakeConfig());
+    Seat(engine, 0, 1000);
+    Seat(engine, 1, 8);
+    Start(engine);
+    EXPECT_EQ(Legal(engine, 0).value().to_call, 3);
+    Act(engine, 0, ActionKind::Call);
+    EXPECT_EQ(engine.LastResult().layout.total_pot, 16);
+    EXPECT_TRUE(engine.LastResult().layout.refunds.empty());
+}
+
+TEST_F(EngineTest, ShortRaisesReopenOnlyEarlierCaller) {
+    GameEngine engine(MakeConfig());
+    for (int seat = 0; seat < 5; ++seat) {
+        Seat(engine, seat, seat == 2 ? 140 : seat == 4 ? 210 : 1000);
+    }
+    Start(engine);
+    for (int seat : {3, 4, 0, 1}) Act(engine, seat, ActionKind::Call);
+    Act(engine, 2, ActionKind::Check);
+    Act(engine, 1, ActionKind::BetTo, 100);
+    Act(engine, 2, ActionKind::AllIn);
+    Act(engine, 3, ActionKind::Call);
+    Act(engine, 4, ActionKind::AllIn);
+    Act(engine, 0, ActionKind::Call);
+    EXPECT_TRUE(Legal(engine, 1).value().can_raise);
+    Act(engine, 1, ActionKind::Call);
+    EXPECT_FALSE(Legal(engine, 3).value().can_raise);
+}
+
+TEST_F(EngineTest, CandidateRatiosAndUniqueShortCall) {
+    GameEngine engine(MakeConfig());
+    Seat(engine, 0, 1000);
+    Seat(engine, 1, 1000);
+    Start(engine);
+    Act(engine, 0, ActionKind::RaiseTo, 50);
+    Act(engine, 1, ActionKind::Call);
+    auto legal = Legal(engine, 1);
+    std::vector<std::int64_t> targets;
+    for (const auto& c : legal.value().candidates) {
+        if (c.kind == ActionKind::BetTo) targets.push_back(c.target_total);
+    }
+    EXPECT_EQ(targets, (std::vector<std::int64_t>{10, 50, 75, 100, 200}));
+    Act(engine, 1, ActionKind::AllIn);
+    legal = Legal(engine, 0);
+    EXPECT_EQ(legal.value().candidates.size(), 2u);
+    EXPECT_TRUE(HasKind(legal.value(), ActionKind::Call));
+    EXPECT_FALSE(HasKind(legal.value(), ActionKind::AllIn));
+}
+
+TEST_F(EngineTest, TableLimitRejectsExcessBeforeMutation) {
+    using poker::core::kMaxTableChips;
+    GameEngine engine(MakeConfig());
+    Seat(engine, 0, kMaxTableChips - 1);
+    EXPECT_FALSE(engine.SeatPlayer(1, 2, "P", PlayerType::Rule, 2));
+    Seat(engine, 1, 1);
+    Seat(engine, 2, 0);
+    EXPECT_FALSE(engine.Rebuy(IdForSeat(2)));
+    EXPECT_EQ(engine.State().players[2].stack, 0);
+    auto config = MakeConfig();
+    config.big_blind = kMaxTableChips + 1;
+    EXPECT_FALSE(poker::core::ValidateTableConfig(config));
 }
 
 TEST_F(EngineTest, ShortCallGoesAllInForLess) {

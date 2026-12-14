@@ -65,6 +65,16 @@ int GameState::CountActive() const noexcept {
     return count;
 }
 
+std::int64_t GameState::CallTarget(const Player& player) const noexcept {
+    std::int64_t highest = 0;
+    for (const auto& other : players) {
+        if (other.seat == player.seat || !other.is_active || other.folded) continue;
+        if (other.IsActionable()) return current_bet;
+        if (other.committed_round > highest) highest = other.committed_round;
+    }
+    return highest;
+}
+
 bool GameState::IsBettingRoundComplete() const noexcept {
     const int actionable = CountActionable();
     if (actionable == 0) {
@@ -77,7 +87,7 @@ bool GameState::IsBettingRoundComplete() const noexcept {
         // the round instead of requesting a meaningless check.
         for (const Player& player : players) {
             if (player.IsActionable()) {
-                return player.committed_round >= current_bet;
+                return player.committed_round >= CallTarget(player);
             }
         }
         return true;

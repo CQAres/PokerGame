@@ -36,6 +36,7 @@ struct Player {
     bool is_active = false; // dealt into the current hand
     bool needs_action = false;
     bool acted_since_full_raise = false;
+    std::int64_t reopen_at = 0; // personal threshold after acting
     bool cards_visible = false;
 
     std::vector<Card> hole_cards;

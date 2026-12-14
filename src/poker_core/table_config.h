@@ -7,6 +7,8 @@
 
 namespace poker::core {
 
+inline constexpr std::int64_t kMaxTableChips = 1'000'000'000'000'000;
+
 struct TableConfig {
     std::string table_id = "t1";
     int seat_count = 6;

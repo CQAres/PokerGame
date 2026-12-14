@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,7 +57,8 @@ public:
     common::Status RemovePlayer(std::uint64_t player_id);
     common::Status SetSittingOut(std::uint64_t player_id, bool sitting_out);
 
-    common::Status StartHand();
+    common::Status Rebuy(std::uint64_t player_id);
+    common::Status StartHand(std::optional<std::uint64_t> hand_seed = std::nullopt);
     common::Result<LegalActions> GetLegalActions(
         std::uint64_t player_id) const;
     common::Result<ActionCandidate> FindCandidate(

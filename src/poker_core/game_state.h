@@ -51,6 +51,7 @@ struct GameState {
     [[nodiscard]] int CountNonFolded() const noexcept;
     [[nodiscard]] int CountActionable() const noexcept;
     [[nodiscard]] int CountActive() const noexcept;
+    [[nodiscard]] std::int64_t CallTarget(const Player& player) const noexcept;
     [[nodiscard]] bool IsBettingRoundComplete() const noexcept;
 
     Player* PlayerAtSeat(int seat) noexcept;

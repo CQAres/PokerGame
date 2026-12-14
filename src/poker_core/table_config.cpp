@@ -9,15 +9,17 @@ common::Status ValidateTableConfig(const TableConfig& config) {
             "seat_count must be between 2 and 6, got " +
                 std::to_string(config.seat_count));
     }
-    if (config.starting_stack <= 0) {
+    if (config.starting_stack <= 0 ||
+        config.starting_stack > kMaxTableChips / config.seat_count) {
         return common::MakeError(
             "invalid_starting_stack",
-            "starting_stack must be positive, got " +
+            "starting_stack outside table limits, got " +
                 std::to_string(config.starting_stack));
     }
-    if (config.small_blind <= 0 || config.big_blind <= 0) {
+    if (config.small_blind <= 0 || config.big_blind <= 0 ||
+        config.big_blind > kMaxTableChips) {
         return common::MakeError(
-            "invalid_blinds", "small_blind and big_blind must be positive");
+            "invalid_blinds", "blinds outside table limits");
     }
     if (config.small_blind > config.big_blind) {
         return common::MakeError(
